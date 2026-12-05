@@ -68,7 +68,9 @@ class TencentScfDeployer(Deployer):
         log.info("已上传 %s -> %s", domain, cert_id)
 
         targets = self.domains or [
-            d["Domain"] for d in self.client.list_custom_domains() if domain in d["Domain"]
+            d.get("Domain", "")
+            for d in _tccli("scf", "ListCustomDomains").get("Domains", [])
+            if domain in (d.get("Domain") or "")
         ]
         if not targets:
             log.warning("没有匹配的 SCF 域名，%s 只上传不绑定", domain)
@@ -84,7 +86,7 @@ class TencentScfDeployer(Deployer):
         certs = _tccli("ssl", "DescribeCertificates").get("Certificates", [])
         bound = {
             d.get("Domain"): (d.get("CertConfig") or {}).get("CertificateId")
-            for d in self.client.list_custom_domains()
+            for d in _tccli("scf", "ListCustomDomains").get("Domains", [])
         }
         for domain in domains:
             approved = [
