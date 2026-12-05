@@ -11,13 +11,11 @@
 
 import datetime
 import logging
-import tempfile
 
 from renewer import acme, notify
 from renewer import deploy as deployers
 from renewer import dns as dns_providers
 from renewer.config import Config, load_dotenv
-from renewer.state import State
 from renewer.tencent import TencentClient
 
 log = logging.getLogger("tls-cert-manager")
@@ -102,7 +100,6 @@ def renew_one(cfg, dns, target, domain, account_pem):
 
 
 def run():
-    load_dotenv()
     cfg = Config()
 
     dns = dns_providers.create(cfg.dns_provider, cfg)
@@ -115,18 +112,15 @@ def run():
         tencent = TencentClient(
             sid,
             skey,
-            token=cfg.env.get("TENCENT_TOKEN") or None,
+            token=cfg.env.get("TENCENT_SESSION_TOKEN") or cfg.env.get("TENCENT_TOKEN") or None,
         )
 
     account_key_env = cfg.env.get("ACME_ACCOUNT_KEY")
     if account_key_env:
         account_pem = account_key_env.replace("\\n", "\n").encode()
     else:
-        st = State(tempfile.mkdtemp(prefix="acme-account-"))
-        account_pem = st.read("account.key") or b""
-        if not account_pem:
-            account_pem = acme.new_ec_key_pem()
-            log.warning("未配置 ACME_ACCOUNT_KEY，本次临时生成账户密钥（每次会新建账户）")
+        account_pem = acme.new_ec_key_pem()
+        log.warning("未配置 ACME_ACCOUNT_KEY，本次临时生成账户密钥（每次会新建账户）")
 
     results = {}
     failed = []
@@ -142,18 +136,20 @@ def run():
         except Exception as exc:
             log.exception("续期失败：%s", domain)
             results[domain] = f"failed: {exc!s}"
-            failed.append(domain)
+            failed.append(f"{domain}: {exc}")
 
-    if hasattr(target, "bind_approved"):
+    if not cfg.staging and hasattr(target, "bind_approved"):
         try:
-            target.bind_approved(cfg.domains)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("顺带绑定已审核证书失败：%s", exc)
+            skipped = [domain for domain in cfg.domains if results[domain].startswith("skip(")]
+            target.bind_approved(skipped)
+        except Exception as exc:
+            log.exception("补绑已审核证书失败")
+            failed.append(f"补绑已审核证书: {exc}")
 
     if failed:
-        lines = ["❌ 证书续期失败"] + [f"  {d}: {results[d]}" for d in failed]
+        lines = ["❌ 证书续期失败"] + [f"  {failure}" for failure in failed]
         notify.send("\n".join(lines), env=cfg.env)
-        raise RuntimeError(f"证书续期失败：{', '.join(failed)}")
+        raise RuntimeError("\n".join(lines))
 
     renewed = [d for d, v in results.items() if v == "renewed"]
     if renewed:
@@ -169,9 +165,18 @@ def run():
 def handler(event, context):
     """腾讯云 SCF 入口。"""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    return {"ok": True, "result": run()}
+    log.setLevel(logging.INFO)
+    try:
+        return {"ok": True, "result": run()}
+    except SystemExit as exc:
+        log.error("SCF 证书续期配置错误：%s", exc)
+        raise RuntimeError(str(exc)) from exc
+    except Exception:
+        log.exception("SCF 证书续期失败")
+        raise
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    load_dotenv()
     print(run())
