@@ -25,7 +25,7 @@ PENDING = {"PRE-REVIEWING", "WAIT-ISSUE", "REVIEWING", ""}
 def _tccli(*args: str) -> dict:
     if not shutil.which("tccli"):
         raise RuntimeError("找不到 tccli，绑定证书需要在装了 tccli 的环境跑")
-    proc = subprocess.run(["tccli", *args], capture_output=True, text=True, timeout=120)
+    proc = subprocess.run(["tccli", *args], capture_output=True, text=True, timeout=120, check=False)
     if proc.returncode != 0:
         raise RuntimeError(
             f"tccli {' '.join(args)} 失败：{(proc.stderr or proc.stdout).strip()[:300]}"
