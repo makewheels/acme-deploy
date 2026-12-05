@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -13,7 +14,14 @@ def client_factory(mocker):
     return factory
 
 
-def test_deploy_uploads_and_binds_explicit_domains(client_factory, mocker):
+@pytest.fixture
+def tccli(monkeypatch, mocker):
+    cli = mocker.Mock(return_value={})
+    monkeypatch.setattr(tencent_scf, "_tccli", cli)
+    return cli
+
+
+def test_deploy_uploads_and_binds_explicit_domains(client_factory, tccli, monkeypatch, mocker):
     placeholder = "test-placeholder"
     cfg = SimpleNamespace(
         env={
@@ -24,17 +32,31 @@ def test_deploy_uploads_and_binds_explicit_domains(client_factory, mocker):
         }
     )
 
-    deploy.create("tencent_scf", cfg).deploy("example.com", b"certificate", b"key-placeholder")
+    deployer = deploy.create("tencent_scf", cfg)
+    cert_status = mocker.Mock(return_value="OK")
+    monkeypatch.setattr(deployer, "cert_status", cert_status)
+
+    deployer.deploy("example.com", b"certificate", b"key-placeholder")
 
     client_factory.assert_called_once_with("test-id", placeholder, token="test-token")
     assert client_factory.return_value.mock_calls == [
         mocker.call.upload_certificate("example.com", "certificate", "key-placeholder"),
-        mocker.call.bind_custom_domain("api.example.com", "cert-123"),
-        mocker.call.bind_custom_domain("static.example.net", "cert-123"),
+    ]
+    cert_status.assert_called_once_with("example.com", "cert-123")
+    cert_config = json.dumps({"CertificateId": "cert-123"})
+    assert tccli.call_args_list == [
+        mocker.call(
+            "scf", "UpdateCustomDomain", "--Domain", "api.example.com", "--CertConfig", cert_config
+        ),
+        mocker.call(
+            "scf", "UpdateCustomDomain", "--Domain", "static.example.net", "--CertConfig", cert_config
+        ),
     ]
 
 
-def test_deploy_discovers_matching_domains_with_fallback_credentials(client_factory, mocker):
+def test_deploy_discovers_matching_domains_with_fallback_credentials(
+    client_factory, tccli, monkeypatch, mocker
+):
     placeholder = "test-placeholder"
     cfg = SimpleNamespace(
         env={"TENCENT_CERT_SECRET_ID": "test-id", "TENCENT_CERT_SECRET_KEY": placeholder}
@@ -46,30 +68,60 @@ def test_deploy_discovers_matching_domains_with_fallback_credentials(client_fact
         {"Domain": "example.com"},
     ]
 
-    deploy.create("tencent_scf", cfg).deploy("example.com", b"certificate", b"key-placeholder")
+    deployer = deploy.create("tencent_scf", cfg)
+    cert_status = mocker.Mock(return_value="SUCCESS")
+    monkeypatch.setattr(deployer, "cert_status", cert_status)
+
+    deployer.deploy("example.com", b"certificate", b"key-placeholder")
 
     client_factory.assert_called_once_with("test-id", placeholder, token=None)
     assert client.mock_calls == [
         mocker.call.upload_certificate("example.com", "certificate", "key-placeholder"),
         mocker.call.list_custom_domains(),
-        mocker.call.bind_custom_domain("api.example.com", "cert-123"),
-        mocker.call.bind_custom_domain("example.com", "cert-123"),
+    ]
+    cert_status.assert_called_once_with("example.com", "cert-123")
+    cert_config = json.dumps({"CertificateId": "cert-123"})
+    assert tccli.call_args_list == [
+        mocker.call(
+            "scf", "UpdateCustomDomain", "--Domain", "api.example.com", "--CertConfig", cert_config
+        ),
+        mocker.call(
+            "scf", "UpdateCustomDomain", "--Domain", "example.com", "--CertConfig", cert_config
+        ),
     ]
 
 
-def test_deploy_uploads_without_binding_when_no_domain_matches(client_factory, caplog):
+@pytest.mark.parametrize(
+    ("discovered_domain", "expected_warning"),
+    [
+        ("unrelated.example.net", "没有匹配的 SCF 域名"),
+        ("api.example.com", "证书 cert-123 仍在审核（REVIEWING）"),
+    ],
+)
+def test_deploy_uploads_without_binding(
+    client_factory, tccli, monkeypatch, mocker, caplog, discovered_domain, expected_warning
+):
     cfg = SimpleNamespace(
         env={"TENCENT_SECRET_ID": "test-id", "TENCENT_SECRET_KEY": "test-placeholder"}
     )
     client = client_factory.return_value
-    client.list_custom_domains.return_value = [{"Domain": "unrelated.example.net"}]
+    client.list_custom_domains.return_value = [{"Domain": discovered_domain}]
+    deployer = deploy.create("tencent_scf", cfg)
+    cert_status = mocker.Mock(return_value="REVIEWING")
+    monkeypatch.setattr(deployer, "cert_status", cert_status)
 
-    deploy.create("tencent_scf", cfg).deploy("example.com", b"certificate", b"key-placeholder")
+    deployer.deploy("example.com", b"certificate", b"key-placeholder")
 
-    client.upload_certificate.assert_called_once_with("example.com", "certificate", "key-placeholder")
-    client.list_custom_domains.assert_called_once_with()
-    client.bind_custom_domain.assert_not_called()
-    assert "no SCF custom domain matched example.com" in caplog.text
+    assert client.mock_calls == [
+        mocker.call.upload_certificate("example.com", "certificate", "key-placeholder"),
+        mocker.call.list_custom_domains(),
+    ]
+    if discovered_domain == "api.example.com":
+        cert_status.assert_called_once_with("example.com", "cert-123")
+    else:
+        cert_status.assert_not_called()
+    tccli.assert_not_called()
+    assert expected_warning in caplog.text
 
 
 def test_deployer_requires_credentials_before_creating_client(client_factory):
