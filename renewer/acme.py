@@ -29,32 +29,50 @@ def jwk_from_pem(pem_bytes):
         return jose.JWKRSA.load(pem_bytes)
 
 
-def wait_dns_propagation(fqdn, expected_value, apex, timeout=180):
-    ns_targets = [str(r.target) for r in dns.resolver.resolve(apex, "NS")]
-    nameservers = []
-    for target in ns_targets:
-        try:
-            nameservers += [str(a) for a in dns.resolver.resolve(target, "A")]
-        except Exception:
-            continue
-    if not nameservers:
-        raise RuntimeError(f"no authoritative NS found for {apex}")
-    resolver = dns.resolver.Resolver(configure=False)
-    resolver.nameservers = nameservers
-    resolver.lifetime = 10
+def _txt_values(resolver, fqdn):
+    return {b"".join(r.strings).decode() for r in resolver.resolve(fqdn, "TXT")}
+
+
+def wait_dns_propagation(fqdn, expected_value, apex, timeout=420):
+    """等 TXT 生效：权威 NS 或系统解析器任一看到就算通过。
+
+    只用权威 NS 会在某些网络环境下一直失败（到 53 端口的直连被挡），
+    系统解析器兜底更稳，也足够说明记录已生效。
+    """
+    authoritative = None
+    try:
+        ns_targets = [str(r.target) for r in dns.resolver.resolve(apex, "NS")]
+        nameservers = []
+        for target in ns_targets:
+            try:
+                nameservers += [str(a) for a in dns.resolver.resolve(target, "A")]
+            except Exception:
+                continue
+        if nameservers:
+            authoritative = dns.resolver.Resolver(configure=False)
+            authoritative.nameservers = nameservers
+            authoritative.lifetime = 10
+    except Exception:
+        authoritative = None
+
+    system = dns.resolver.Resolver()
+    system.lifetime = 10
+
     deadline = time.time() + timeout
+    last_error = None
     while time.time() < deadline:
-        try:
-            values = {
-                b"".join(r.strings).decode()
-                for r in resolver.resolve(fqdn, "TXT")
-            }
-            if expected_value in values:
-                return
-        except Exception:
-            pass
+        for resolver in (authoritative, system):
+            if resolver is None:
+                continue
+            try:
+                if expected_value in _txt_values(resolver, fqdn):
+                    return
+            except Exception as exc:  # noqa: BLE001
+                last_error = exc
         time.sleep(5)
-    raise TimeoutError(f"TXT {fqdn} not visible on authoritative NS after {timeout}s")
+    raise TimeoutError(
+        f"TXT {fqdn} not visible after {timeout}s (last error: {last_error})"
+    )
 
 
 class LEClient:

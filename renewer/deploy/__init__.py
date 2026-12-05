@@ -22,3 +22,4 @@ def create(name, cfg):
 
 
 from . import oss_cname  # noqa: E402,F401
+from . import tencent_scf  # noqa: E402,F401
