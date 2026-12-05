@@ -58,23 +58,25 @@ def test_deploy_discovers_matching_domains_with_fallback_credentials(client_fact
         env={"TENCENT_CERT_SECRET_ID": "test-id", "TENCENT_CERT_SECRET_KEY": placeholder}
     )
     client = client_factory.return_value
-    client.list_custom_domains.return_value = [
-        {"Domain": "api.example.com"},
-        {"Domain": "unrelated.example.net"},
-        {"Domain": "example.com"},
-    ]
+    tccli.return_value = {
+        "Domains": [
+            {"Domain": "api.example.com"},
+            {"Domain": "unrelated.example.net"},
+            {"Domain": "example.com"},
+        ]
+    }
 
     deployer = deploy.create("tencent_scf", cfg)
 
     deployer.deploy("example.com", b"certificate", b"key-placeholder")
 
     client_factory.assert_called_once_with("test-id", placeholder, token=None)
-    assert client.mock_calls == [
-        mocker.call.upload_certificate("example.com", "certificate", "key-placeholder"),
-        mocker.call.list_custom_domains(),
-    ]
+    client.upload_certificate.assert_called_once_with(
+        "example.com", "certificate", "key-placeholder"
+    )
     cert_config = json.dumps({"CertificateId": "cert-123"})
     assert tccli.call_args_list == [
+        mocker.call("scf", "ListCustomDomains"),
         mocker.call(
             "scf", "UpdateCustomDomain", "--Domain", "api.example.com", "--CertConfig", cert_config
         ),
@@ -84,21 +86,20 @@ def test_deploy_discovers_matching_domains_with_fallback_credentials(client_fact
     ]
 
 
-def test_deploy_uploads_without_binding_when_no_domains_match(client_factory, tccli, mocker, caplog):
+def test_deploy_uploads_without_binding_when_no_domains_match(client_factory, tccli, caplog):
     cfg = SimpleNamespace(
         env={"TENCENT_SECRET_ID": "test-id", "TENCENT_SECRET_KEY": "test-placeholder"}
     )
     client = client_factory.return_value
-    client.list_custom_domains.return_value = [{"Domain": "unrelated.example.net"}]
+    tccli.return_value = {"Domains": [{"Domain": "unrelated.example.net"}]}
     deployer = deploy.create("tencent_scf", cfg)
 
     deployer.deploy("example.com", b"certificate", b"key-placeholder")
 
-    assert client.mock_calls == [
-        mocker.call.upload_certificate("example.com", "certificate", "key-placeholder"),
-        mocker.call.list_custom_domains(),
-    ]
-    tccli.assert_not_called()
+    client.upload_certificate.assert_called_once_with(
+        "example.com", "certificate", "key-placeholder"
+    )
+    tccli.assert_called_once_with("scf", "ListCustomDomains")
     assert "没有匹配的 SCF 域名" in caplog.text
 
 
