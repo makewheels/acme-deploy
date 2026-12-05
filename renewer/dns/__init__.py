@@ -27,4 +27,4 @@ def create(name, cfg):
     return _REGISTRY[name](cfg)
 
 
-from . import alidns  # noqa: E402,F401
+from . import alidns as alidns

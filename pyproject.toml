@@ -1,9 +1,9 @@
 [project]
-name = "acme-deploy"
+name = "tls-cert-manager"
 version = "0.1.0"
-description = "ACME (Let's Encrypt) 证书自动续期 + 可插拔部署管道（云函数友好）"
+description = "通过阿里云 DNS 验证自动续签 Let's Encrypt 证书并部署到腾讯云 SSL 和 SCF"
 readme = "README.md"
-requires-python = ">=3.14"
+requires-python = ">=3.10"
 dependencies = [
     "acme>=5.7.0",
     "cryptography>=50.0.0",
@@ -11,3 +11,9 @@ dependencies = [
     "josepy>=2.2.0",
     "requests>=2.34.2",
 ]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-mock>=3"]
+
+[tool.ruff]
+line-length = 100

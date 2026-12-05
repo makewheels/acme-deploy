@@ -1,16 +1,19 @@
 import datetime
+import logging
 import time
 
 import dns.resolver
 import josepy as jose
-from acme import challenges, client as acme_client
-from acme import crypto_util, errors as acme_errors, messages
+from acme import challenges, crypto_util, messages
+from acme import client as acme_client
+from acme import errors as acme_errors
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 STAGING_DIRECTORY = "https://acme-staging-v02.api.letsencrypt.org/directory"
 PROD_DIRECTORY = "https://acme-v02.api.letsencrypt.org/directory"
 USER_AGENT = "acme-deploy"
+log = logging.getLogger(__name__)
 
 
 def new_ec_key_pem():
@@ -25,7 +28,7 @@ def new_ec_key_pem():
 def jwk_from_pem(pem_bytes):
     try:
         return jose.JWKEC.load(pem_bytes)
-    except Exception:
+    except Exception:  # noqa: BLE001 - fall back to the RSA loader on EC load failure
         return jose.JWKRSA.load(pem_bytes)
 
 
@@ -35,8 +38,8 @@ def wait_dns_propagation(fqdn, expected_value, apex, timeout=180):
     for target in ns_targets:
         try:
             nameservers += [str(a) for a in dns.resolver.resolve(target, "A")]
-        except Exception:
-            continue
+        except Exception:  # noqa: BLE001 - other nameservers can still answer
+            log.debug("could not resolve IPv4 address for nameserver %s", target)
     if not nameservers:
         raise RuntimeError(f"no authoritative NS found for {apex}")
     resolver = dns.resolver.Resolver(configure=False)
@@ -51,8 +54,8 @@ def wait_dns_propagation(fqdn, expected_value, apex, timeout=180):
             }
             if expected_value in values:
                 return
-        except Exception:
-            pass
+        except Exception:  # noqa: BLE001 - retry DNS lookups until the deadline
+            log.debug("TXT lookup failed while waiting for %s", fqdn)
         time.sleep(5)
     raise TimeoutError(f"TXT {fqdn} not visible on authoritative NS after {timeout}s")
 
@@ -98,5 +101,5 @@ class LEClient:
             for h in handles:
                 try:
                     del_txt(h)
-                except Exception:
-                    pass
+                except Exception:  # noqa: BLE001 - cleanup must preserve the order result
+                    log.warning("could not remove an ACME challenge TXT record")
