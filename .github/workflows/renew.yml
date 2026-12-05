@@ -1,8 +1,7 @@
 name: Renew TLS certificate
 
 on:
-  schedule:
-    - cron: '37 3 * * *'
+  # 定时已迁到腾讯云 SCF（ap-beijing）的 tls-cert-manager，每天 04:00
   workflow_dispatch:
 
 permissions: {}
