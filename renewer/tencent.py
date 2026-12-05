@@ -8,11 +8,12 @@
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import hmac
 import json
 import time
-import datetime
+
 import requests
 
 HOSTS = {
@@ -41,7 +42,7 @@ class TencentClient:
         region = region if region is not None else self.region
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         ts = int(time.time())
-        date = datetime.datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d")
+        date = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc).strftime("%Y-%m-%d")
 
         headers = {
             "Content-Type": "application/json; charset=utf-8",

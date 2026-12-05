@@ -13,10 +13,9 @@ import datetime
 import logging
 import tempfile
 
-from renewer import acme
+from renewer import acme, notify
 from renewer import deploy as deployers
 from renewer import dns as dns_providers
-from renewer import notify
 from renewer.config import Config, load_dotenv
 from renewer.state import State
 from renewer.tencent import TencentClient
@@ -135,20 +134,20 @@ def run():
         left = days_left_from_tencent(tencent, domain) if tencent else None
         if left is not None and left > cfg.renew_before_days:
             log.info("%s 还剩 %d 天（> %d），跳过", domain, left, cfg.renew_before_days)
-            results[domain] = "skip(%dd)" % left
+            results[domain] = f"skip({left:d}d)"
             continue
         try:
             renew_one(cfg, dns, target, domain, account_pem)
             results[domain] = "renewed"
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.exception("续期失败：%s", domain)
-            results[domain] = "failed: %s" % exc
+            results[domain] = f"failed: {exc!s}"
             failed.append(domain)
 
     if failed:
         lines = ["❌ 证书续期失败"] + [f"  {d}: {results[d]}" for d in failed]
         notify.send("\n".join(lines), env=cfg.env)
-        raise RuntimeError("证书续期失败：%s" % ", ".join(failed))
+        raise RuntimeError(f"证书续期失败：{', '.join(failed)}")
 
     renewed = [d for d, v in results.items() if v == "renewed"]
     if renewed:

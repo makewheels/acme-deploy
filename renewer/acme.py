@@ -3,8 +3,9 @@ import time
 
 import dns.resolver
 import josepy as jose
-from acme import challenges, client as acme_client
-from acme import crypto_util, errors as acme_errors, messages
+from acme import challenges, crypto_util, messages
+from acme import client as acme_client
+from acme import errors as acme_errors
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -25,7 +26,7 @@ def new_ec_key_pem():
 def jwk_from_pem(pem_bytes):
     try:
         return jose.JWKEC.load(pem_bytes)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return jose.JWKRSA.load(pem_bytes)
 
 
@@ -46,13 +47,13 @@ def wait_dns_propagation(fqdn, expected_value, apex, timeout=420):
         for target in ns_targets:
             try:
                 nameservers += [str(a) for a in dns.resolver.resolve(target, "A")]
-            except Exception:
+            except Exception:  # noqa: BLE001, S112
                 continue
         if nameservers:
             authoritative = dns.resolver.Resolver(configure=False)
             authoritative.nameservers = nameservers
             authoritative.lifetime = 10
-    except Exception:
+    except Exception:  # noqa: BLE001
         authoritative = None
 
     system = dns.resolver.Resolver()
@@ -116,5 +117,6 @@ class LEClient:
             for h in handles:
                 try:
                     del_txt(h)
-                except Exception:
+                # Cleanup must not mask issuance failures.
+                except Exception:  # noqa: BLE001, S110
                     pass

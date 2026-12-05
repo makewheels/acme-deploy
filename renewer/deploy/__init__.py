@@ -21,5 +21,5 @@ def create(name, cfg):
     return _REGISTRY[name](cfg)
 
 
-from . import oss_cname  # noqa: E402,F401
-from . import tencent_scf  # noqa: E402,F401
+from . import oss_cname as oss_cname
+from . import tencent_scf as tencent_scf
