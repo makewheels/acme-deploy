@@ -12,3 +12,4 @@ wheels/
 # Local secrets & state
 .env
 state/
+.worktrees/
