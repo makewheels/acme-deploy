@@ -26,6 +26,17 @@ def _sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _first_pem_block(pem: str) -> str:
+    """取第一段 CERTIFICATE（叶子证书），中间链不传。"""
+    begin = pem.find("-----BEGIN CERTIFICATE-----")
+    if begin < 0:
+        raise ValueError("no certificate block in PEM")
+    end = pem.find("-----END CERTIFICATE-----", begin)
+    if end < 0:
+        raise ValueError("unterminated certificate block")
+    return pem[begin : end + len("-----END CERTIFICATE-----")] + "\n"
+
+
 def _hmac(key: bytes, msg: str) -> bytes:
     return hmac.new(key, msg.encode(), hashlib.sha256).digest()
 
@@ -87,10 +98,15 @@ class TencentClient:
 
     # ---- SSL ----
     def upload_certificate(self, domain: str, fullchain_pem: str, key_pem: str) -> str:
+        """上传证书：CertificatePublicKey 传完整链（叶子 + 中间链），私钥单独传。"""
         data = self.call(
             "ssl",
             "UploadCertificate",
-            {"Certificate": fullchain_pem, "PrivateKey": key_pem, "Alias": f"le-{domain}"},
+            {
+                "CertificatePublicKey": fullchain_pem,
+                "CertificatePrivateKey": key_pem,
+                "Alias": f"le-{domain}",
+            },
         )
         return data["CertificateId"]
 

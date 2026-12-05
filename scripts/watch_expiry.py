@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from renewer.tencent import TencentClient  # noqa: E402
+from renewer.tencent import TencentClient
 
 WARN_DAYS = int(os.environ.get("WARN_DAYS", "21"))
 
@@ -31,10 +31,10 @@ def days_left(client, domain):
         names = [n.strip() for n in (c.get("Domain") or "").split(",")]
         if domain not in names:
             continue
-        try:
-            end = datetime.datetime.strptime(c["CertEndTime"][:19], "%Y-%m-%d %H:%M:%S")
-        except Exception:  # noqa: BLE001
+        raw = c.get("CertEndTime") or ""
+        if len(raw) < 19:
             continue
+        end = datetime.datetime.strptime(raw[:19], "%Y-%m-%d %H:%M:%S")
         left = (end - datetime.datetime.now()).days
         if best is None or left > best:
             best = left

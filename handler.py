@@ -144,6 +144,12 @@ def run():
             results[domain] = f"failed: {exc!s}"
             failed.append(domain)
 
+    if hasattr(target, "bind_approved"):
+        try:
+            target.bind_approved(cfg.domains)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("顺带绑定已审核证书失败：%s", exc)
+
     if failed:
         lines = ["❌ 证书续期失败"] + [f"  {d}: {results[d]}" for d in failed]
         notify.send("\n".join(lines), env=cfg.env)
