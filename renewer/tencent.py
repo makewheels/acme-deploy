@@ -1,9 +1,6 @@
 """腾讯云 API 最小客户端（TC3-HMAC-SHA256 签名）。
 
-只实现证书续期需要的那几个接口，不引入官方 SDK：
-  ssl:UploadCertificate / DescribeCertificates
-  scf:ListCustomDomains / UpdateCustomDomain
-  cos:PutObject / GetObject（可选，存状态用）
+用于腾讯云 SSL 证书管理、SCF 自定义域名绑定和函数部署。
 """
 
 from __future__ import annotations
@@ -16,10 +13,18 @@ import time
 
 import requests
 
+SCF_REGION = "ap-beijing"
 HOSTS = {
     "ssl": ("ssl.tencentcloudapi.com", "2019-12-05"),
-    "scf": ("scf.tencentcloudapi.com", "2019-03-15"),
+    "scf": ("scf.tencentcloudapi.com", "2018-04-16"),
 }
+
+
+class TencentAPIError(RuntimeError):
+    def __init__(self, service, action, error, request_id):
+        self.code = error.get("Code")
+        self.request_id = request_id
+        super().__init__(f"{service}.{action} failed: {self.code} {error.get('Message')}")
 
 
 def _sha256_hex(data: bytes) -> str:
@@ -90,10 +95,9 @@ class TencentClient:
         )
 
         resp = requests.post(f"https://{host}/", headers=headers, data=body.encode(), timeout=30)
-        data = resp.json().get("Response", {})
+        data = resp.json()["Response"]
         if "Error" in data:
-            err = data["Error"]
-            raise RuntimeError(f"{service}.{action} failed: {err.get('Code')} {err.get('Message')}")
+            raise TencentAPIError(service, action, data["Error"], data.get("RequestId"))
         return data
 
     # ---- SSL ----
@@ -107,20 +111,37 @@ class TencentClient:
                 "CertificatePrivateKey": key_pem,
                 "Alias": f"le-{domain}",
             },
+            region="",
         )
         return data["CertificateId"]
 
     def describe_certificates(self, domain: str | None = None) -> list[dict]:
         payload = {} if domain is None else {"SearchKey": domain}
-        data = self.call("ssl", "DescribeCertificates", payload)
-        return data.get("Certificates") or []
+        certificates = []
+        while True:
+            data = self.call("ssl", "DescribeCertificates", payload, region="")
+            page = data.get("Certificates") or []
+            certificates.extend(page)
+            if not page or len(certificates) >= data.get("TotalCount", 0):
+                return certificates
+            payload["Offset"] = len(certificates)
 
     # ---- SCF 自定义域名 ----
     def list_custom_domains(self) -> list[dict]:
-        data = self.call("scf", "ListCustomDomains", {}, region="ap-guangzhou")
-        return data.get("Domains") or []
+        domains = []
+        while True:
+            data = self.call(
+                "scf", "ListCustomDomains", {"Offset": len(domains)}, region=SCF_REGION
+            )
+            page = data.get("Domains") or []
+            domains.extend(page)
+            if not page or len(domains) >= data.get("Total", 0):
+                return domains
 
     def bind_custom_domain(self, domain: str, cert_id: str) -> dict:
         return self.call(
-            "scf", "UpdateCustomDomain", {"Domain": domain, "CertId": cert_id}, region="ap-guangzhou"
+            "scf",
+            "UpdateCustomDomain",
+            {"Domain": domain, "CertConfig": {"CertificateId": cert_id}},
+            region=SCF_REGION,
         )

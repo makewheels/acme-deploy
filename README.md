@@ -1,6 +1,6 @@
 # tls-cert-manager
 
-ACME（Let's Encrypt）证书自动续期 + 可插拔部署管道。使用 DNS-01 验证，私钥不出运行环境；证书签发后自动部署到目标云服务。为定时触发的无状态环境（云函数）设计，也可以跑在任何 cron 机器上。
+ACME（Let's Encrypt）证书自动续期 + 可插拔部署管道。使用 DNS-01 验证，签发后自动向目标云服务提交证书和部署所需的私钥。可通过云函数定时触发，也可用本机 cron 运行。
 
 ## 架构
 
@@ -12,25 +12,27 @@ handler / cron
    ├─ renewer.dns       DNS 提供商插件（DNS-01 验证用）
    │    └─ alidns        阿里云 DNS
    └─ renewer.deploy    部署目标插件
-        └─ oss_cname    阿里云 OSS 自定义域名证书绑定
+        ├─ oss_cname    阿里云 OSS 自定义域名证书绑定
+        └─ tencent_scf  腾讯云 SSL 证书上传与 SCF 自定义域名绑定
 ```
 
 新增一个 DNS 提供商或部署目标 = 在对应目录加一个文件并 `@register("名字")`，核心流程不用动。
 
 ## 运行方式
 
-以下 SCF 流程需要包含腾讯云续签实现的版本，包括 `renewer/tencent.py`、`renewer/deploy/tencent_scf.py` 和支持 `CERT_DOMAINS` 的 `handler.py`。
-
 ### 腾讯云 SCF
 
-1. 在本机配置 `tccli` 的 profile 或环境变量。部署脚本使用该身份创建或更新函数。
+1. 在本机安装 `uv` 和 Infisical CLI，并登录有权读取项目 `79c61872-d992-44c7-a5ae-d3e70e004e7f` 中 `prod` 环境的身份。把下表中的函数配置放在 `/tls-cert-manager`。脚本使用 `infisical export --format json` 读取并通过 SCF API 注入。
+2. 在本机进程环境提供部署端的 `TENCENT_SECRET_ID`、`TENCENT_SECRET_KEY`，使用临时凭证时再提供 `TENCENT_SESSION_TOKEN`。这个身份需要读写代码桶 `tls-cert-manager-code-1253319037`、创建或更新函数以及查询和创建触发器。函数运行时使用 Infisical 目录中的凭证。
+3. 从仓库根目录执行部署脚本。脚本默认使用 `default` 命名空间，可用 `--namespace` 指定其他已有命名空间。
 
    ```bash
-   uv run python scripts/deploy_scf.py --profile <profile> --region <region>
+   uv run --locked --with cos-python-sdk-v5 python -m scripts.deploy_scf
    ```
 
-2. 在相同地域和命名空间中打开 `tls-cert-manager`，在函数配置里填入下表所列的环境变量。入口为 `handler.handler`，运行时为 Python 3.10，超时为 900 秒。
-3. 在 SCF 控制台添加定时触发器，设置每天北京时间 05:00。若控制台按北京时间解析，填 `0 0 5 * * * *`；若按 UTC 解析，填 `0 0 21 * * * *`。保存前核对下一次触发时间。 [腾讯云定时触发器说明](https://cloud.tencent.com/document/product/583/9708)
+脚本从 `uv.lock` 安装 Linux x86_64 的 Python 3.10 依赖，上传 ZIP 到北京 COS，再创建或更新 `ap-beijing` 的 `tls-cert-manager` 事件函数。入口为 `handler.handler`，内存 512 MB，超时 600 秒。部署时关闭 CLS 自动创建，日志集和日志主题留空。函数通过 TC3 直接调用 SSL 和 SCF API，部署端和运行端都无需 `tccli`。 [腾讯云 CreateFunction](https://cloud.tencent.com/document/api/583/18586)
+
+函数就绪后，脚本用 `0 0 4 * * * *` 创建每天 04:00 的 `renew-daily` 定时触发器。已有同名或同一 Cron 表达式的定时触发器会跳过。 [腾讯云定时触发器说明](https://cloud.tencent.com/document/product/583/9708)
 
 ### 本机 cron
 
@@ -48,20 +50,22 @@ handler / cron
 | `LE_EMAIL` | Let's Encrypt 账户联系邮箱 | 填写证书维护者可收信的邮箱 |
 | `ALIYUN_DNS_AK_ID` | 阿里云 DNS API 的 AccessKey ID | 在阿里云 RAM 创建专用身份并获取，写权限仅授予 `a4.fit` 的 TXT 记录 |
 | `ALIYUN_DNS_AK_SECRET` | 对应的 AccessKey Secret | 与上面的 AccessKey ID 配对，从阿里云 RAM 创建凭证时获取 |
-| `TENCENT_CERT_SECRET_ID` | 腾讯云证书 API 的 SecretId | 在腾讯云访问管理中为专用子用户创建，权限限于 SSL 查询、上传及 SCF 自定义域名查询、更新 |
-| `TENCENT_CERT_SECRET_KEY` | 对应的 SecretKey | 与上面的 SecretId 配对，从腾讯云访问管理创建凭证时获取 |
-| `DEPLOY_TARGET` | 证书部署目标 | 腾讯云部署填 `tencent_scf` |
-| `DNS_PROVIDER` | DNS-01 验证使用的 DNS 提供商 | 阿里云万网填 `alidns` |
+| `TENCENT_SECRET_ID` / `TENCENT_SECRET_KEY` | 腾讯云运行时凭证 | 授予 SSL 查询、上传及北京 SCF 自定义域名查询、更新权限。兼容旧名 `TENCENT_CERT_SECRET_ID` / `TENCENT_CERT_SECRET_KEY` |
+| `TENCENT_SESSION_TOKEN` | 腾讯云临时凭证的会话令牌 | 使用临时凭证时填写。运行时兼容旧名 `TENCENT_TOKEN` |
+| `DEPLOY_TARGET` | 证书部署目标 | SCF 部署脚本在 Infisical 未配置时注入 `tencent_scf`。直接运行时默认 `oss_cname` |
+| `DNS_PROVIDER` | DNS-01 验证使用的 DNS 提供商 | 可选，默认 `alidns` |
+| `DNS_APEX` / `DNS_WAIT_TIMEOUT` | DNS 验证的主域名及等待 TXT 的秒数 | 可选，默认取证书域名的最后两段，等待 420 秒 |
 | `RENEW_BEFORE_DAYS` | 已有证书剩余有效期不超过该天数时续期 | 可选，默认 `30` |
 | `ACME_ACCOUNT_KEY` | 复用 Let's Encrypt 的账户私钥 | 可选，从现有 ACME 账户安全取出 PEM 私钥 |
-| `SCF_DOMAINS` | 指定要绑定的 SCF 自定义域名，多个域名用英文逗号分隔。省略后按证书域名查找已有的自定义域名 | 在腾讯云 SCF 控制台的自定义域名列表查看。SCF 将 `SCF_` 保留给平台变量，本机可直接设置此项。[腾讯云环境变量限制](https://cloud.tencent.com/document/product/583/30228) |
+| `TENCENT_SCF_DOMAINS` | 指定要绑定的 SCF 自定义域名，多个域名用英文逗号分隔。省略后按证书域名查找已有的自定义域名 | 可选。部署脚本会迁移旧名 `SCF_DOMAINS`，因为平台保留 `SCF_` 前缀。[腾讯云环境变量限制](https://cloud.tencent.com/document/product/583/30228) |
 | `LE_STAGING` | 用 Let's Encrypt 测试 CA 签发并跳过部署 | 测试时填 `1`，正式运行时留空 |
+| `FEISHU_APP_ID` / `FEISHU_APP_SECRET` / `FEISHU_CHAT_ID` | 发送续期成功或失败通知 | 可选，设置 `FEISHU_NOTIFY=0` 可关闭 |
 
 ## 换一张证书的手工步骤
 
 1. 将 `CERT_DOMAINS` 临时设为要更换的域名，确认 `LE_STAGING` 未启用。若已有证书的有效期仍高于阈值，可临时提高 `RENEW_BEFORE_DAYS` 使本次检查进入续期。
 2. 在 SCF 控制台手动测试运行一次，或在本机运行 `uv run python handler.py`。
-3. 查看本次运行日志，确认 DNS 验证、签发、上传和预期的 SCF 域名绑定都成功。
+3. 核对运行结果。成功时返回各域名的处理结果，失败时抛出包含原因的异常。
 4. 在腾讯云 SSL 证书列表核对新证书的域名和到期日期，再到 SCF 自定义域名列表核对绑定。核对后恢复原有的 `CERT_DOMAINS` 和续期阈值。
 
 ## 阿里云 OSS 旧版配置
