@@ -74,13 +74,6 @@ class TencentScfDeployer(Deployer):
             log.warning("没有匹配的 SCF 域名，%s 只上传不绑定", domain)
             return
 
-        status = self.cert_status(domain, cert_id)
-        if status not in APPROVED:
-            log.warning(
-                "证书 %s 仍在审核（%s），通过后下次运行会自动绑定", cert_id, status or "未知"
-            )
-            return
-
         for target in targets:
             self.bind(target, cert_id)
 
